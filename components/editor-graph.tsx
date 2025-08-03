@@ -15,26 +15,28 @@ import {
 } from '@xyflow/react';
 import { useQuery, useMutation, useAction } from 'convex/react';
 import { api } from '../convex/_generated/api';
-import StartingNode, { type StartingNode as StartingNodeType } from './nodes/starting-node';
+// import StartingNode, { type StartingNode as StartingNodeType } from './nodes/starting-node'; // Removed
 import DraftNode, { type DraftNode as DraftNodeType } from './nodes/draft-node';
 import VideoAssetNode, { type VideoAssetNode as VideoAssetNodeType } from './nodes/video-asset-node';
 import ImageAssetNode, { type ImageAssetNode as ImageAssetNodeType } from './nodes/image-asset-node';
 import AudioAssetNode, { type AudioAssetNode as AudioAssetNodeType } from './nodes/audio-asset-node';
 import GeneratingNode, { type GeneratingNode as GeneratingNodeType } from './nodes/generating-node';
+import StickyNoteNode, { type StickyNoteNode as StickyNoteNodeType } from './nodes/sticky-note-node';
 import { NodeWrapper } from './nodes/node-wrapper';
 import { CustomEdge } from './edges/custom-edge';
-import { TimelinePanel } from './timeline/timeline-panel';
+// import { TimelinePanel } from './timeline/timeline-panel'; // Removed for now
 import { AssetDetailsPanel } from './asset-details-panel';
 import { AssetLibrary } from './asset-library';
 import { useEditorState } from '../hooks/use-editor-state';
 import { useFileUpload } from '../hooks/use-file-upload';
 import { Button } from './ui/button';
-import { ChevronUp, ChevronDown, Upload, RefreshCw, Library, X } from 'lucide-react';
+import { ChevronUp, ChevronDown, Upload, RefreshCw, Library, X, Target } from 'lucide-react';
+import { GoalsQuestsPanel } from './goals-quests-panel';
 
 import '@xyflow/react/dist/style.css';
 import { Id } from '@/convex/_generated/dataModel';
 
-export type EditorNodeType = StartingNodeType | DraftNodeType | VideoAssetNodeType | ImageAssetNodeType | AudioAssetNodeType | GeneratingNodeType;
+export type EditorNodeType = DraftNodeType | VideoAssetNodeType | ImageAssetNodeType | AudioAssetNodeType | GeneratingNodeType | StickyNoteNodeType;
 
 interface EditorGraphProps {
     threadId: string;
@@ -48,9 +50,9 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
     const { fitView } = useReactFlow();
     const initialized = useNodesInitialized();
     const [hoveredNode, setHoveredNode] = useState<string | null>(null);
-    const [showTimeline, setShowTimeline] = useState(false);
     const [showUpload, setShowUpload] = useState(false);
     const [showAssetLibrary, setShowAssetLibrary] = useState(false);
+    const [showGoalsQuests, setShowGoalsQuests] = useState(false);
 
     // Asset details panel state
     const [assetDetailsPanel, setAssetDetailsPanel] = useState<{
@@ -118,20 +120,9 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
             });
         };
 
-        // Check if starting node exists, if not we'll create one
-        const hasStartingNode = projectNodes.some(node => node.type === 'starting');
-
         // Convert database nodes to flow nodes
         projectNodes.forEach((dbNode) => {
-            if (dbNode.type === 'starting') {
-                nodes.push({
-                    id: dbNode._id,
-                    type: 'starting',
-                    position: dbNode.position,
-                    data: dbNode.data,
-                    className: highlightedNodes?.has(dbNode._id) ? 'highlighted' : '',
-                });
-            } else if (dbNode.type === 'draft') {
+            if (dbNode.type === 'draft') {
                 nodes.push({
                     id: dbNode._id,
                     type: 'draft',
@@ -180,6 +171,14 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                     data: dbNode.data,
                     className: highlightedNodes?.has(dbNode._id) ? 'highlighted' : '',
                 });
+            } else if (dbNode.type === 'stickyNote') {
+                nodes.push({
+                    id: dbNode._id,
+                    type: 'stickyNote',
+                    position: dbNode.position,
+                    data: dbNode.data,
+                    // className: highlightedNodes?.has(dbNode._id) ? 'highlighted' : '',
+                });
             }
         });
 
@@ -227,11 +226,6 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
 
     // Memoize node and edge types to prevent React Flow re-renders
     const nodeTypes: NodeTypes = useMemo(() => ({
-        starting: (props) => (
-            <NodeWrapper node={props} onDelete={() => { }} isDeletable={false}>
-                <StartingNode {...props} />
-            </NodeWrapper>
-        ),
         draft: (props) => (
             <NodeWrapper node={props} onDelete={onNodeDelete}>
                 <DraftNode {...props} />
@@ -257,6 +251,11 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                 <GeneratingNode {...props} />
             </NodeWrapper>
         ),
+        stickyNote: (props) => (
+            <NodeWrapper node={props} onDelete={onNodeDelete}>
+                <StickyNoteNode {...props} />
+            </NodeWrapper>
+        ),
     }), [onNodeDelete]);
 
     const edgeTypes: EdgeTypes = useMemo(() => ({
@@ -266,22 +265,7 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
     }), [onEdgeDelete]);
 
 
-    // Create starting node if it doesn't exist
-    useEffect(() => {
-        if (projectData && projectNodes) {
-            const hasStartingNode = projectNodes.some(node => node.type === 'starting');
-            if (!hasStartingNode) {
-                createNode({
-                    projectId: projectId,
-                    type: 'starting',
-                    position: { x: 100, y: 200 },
-                    data: {
-                        label: 'Start Timeline',
-                    },
-                });
-            }
-        }
-    }, [projectData, projectNodes, projectId, createNode]);
+    // Removed starting node creation logic
 
     // Fit view when nodes are initialized
     useEffect(() => {
@@ -361,7 +345,18 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                     z-index: 1000 !important;
                 }
                 .highlighted {
-                    filter: drop-shadow(0 0 8px #fbbf24);
+                    filter: drop-shadow(0 0 12px #fbbf24) drop-shadow(0 0 24px #fbbf24);
+                    animation: pulse 2s ease-in-out infinite;
+                }
+                @keyframes pulse {
+                    0%, 100% { 
+                        filter: drop-shadow(0 0 12px #fbbf24) drop-shadow(0 0 24px #fbbf24);
+                        transform: scale(1);
+                    }
+                    50% { 
+                        filter: drop-shadow(0 0 20px #fbbf24) drop-shadow(0 0 40px #fbbf24);
+                        transform: scale(1.02);
+                    }
                 }
                 .react-flow__edge {
                     pointer-events: all;
@@ -450,12 +445,12 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                 <MiniMap
                     nodeColor={(node) => {
                         switch (node.type) {
-                            case 'starting': return '#10b981';
                             case 'draft': return '#3f3f46';
                             case 'videoAsset': return '#2563eb';
                             case 'imageAsset': return '#7c3aed';
                             case 'audioAsset': return '#16a34a';
                             case 'generatingAsset': return '#f59e0b';
+                            case 'stickyNote': return '#fbbf24';
                             default: return '#52525b';
                         }
                     }}
@@ -468,10 +463,6 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                     <div className="bg-zinc-900/80 p-3 rounded-lg border border-zinc-700 shadow-lg">
                         <div className="text-white text-sm font-semibold mb-2">Video Editor</div>
                         <div className="space-y-1">
-                            <div className="flex items-center gap-2 text-xs">
-                                <div className="w-3 h-3 bg-green-500 rounded-full"></div>
-                                <span className="text-zinc-300">Starting point</span>
-                            </div>
                             <div className="flex items-center gap-2 text-xs">
                                 <div className="w-3 h-3 bg-zinc-600 rounded-full"></div>
                                 <span className="text-zinc-300">{nodes.filter(n => n.type === 'draft').length} draft scenes</span>
@@ -492,9 +483,13 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                                 <div className="w-3 h-3 bg-gray-500 rounded-full"></div>
                                 <span className="text-zinc-300">{edges.length} connections</span>
                             </div>
+                            <div className="flex items-center gap-2 text-xs">
+                                <div className="w-3 h-3 bg-yellow-400 rounded-full"></div>
+                                <span className="text-zinc-300">{nodes.filter(n => n.type === 'stickyNote').length} sticky notes</span>
+                            </div>
                         </div>
                         <div className="text-zinc-400 text-xs mt-2">
-                            Connect nodes to starting point for main timeline
+                            Connect nodes to create your video flow
                         </div>
                         <div className="text-zinc-500 text-xs mt-1">
                             Hover edges to delete • Drag nodes to reposition
@@ -507,20 +502,20 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                         <Button
                             size="sm"
                             variant="outline"
+                            onClick={() => setShowGoalsQuests(!showGoalsQuests)}
+                            className="bg-zinc-900/80 border-zinc-700 text-white"
+                        >
+                            <Target className="h-4 w-4" />
+                            Goals & Quests
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="outline"
                             onClick={() => setShowAssetLibrary(!showAssetLibrary)}
                             className="bg-zinc-900/80 border-zinc-700 text-white"
                         >
                             <Library className="h-4 w-4" />
                             Assets
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setShowTimeline(!showTimeline)}
-                            className="bg-zinc-900/80 border-zinc-700 text-white"
-                        >
-                            {showTimeline ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-                            Timeline
                         </Button>
                         <Button
                             size="sm"
@@ -618,6 +613,33 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                 </div>
             )}
 
+            {/* Goals & Quests Panel */}
+            {showGoalsQuests && (
+                <div className="absolute left-4 top-1/2 transform -translate-y-1/2 z-50">
+                    <div className="bg-zinc-900/95 border border-zinc-700 rounded-lg shadow-xl h-[70vh] w-96">
+                        <div className="h-full flex flex-col">
+                            <div className="flex items-center justify-between p-4 border-b border-zinc-700">
+                                <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                                    <Target className="h-5 w-5" />
+                                    Goals & Quests
+                                </h3>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setShowGoalsQuests(false)}
+                                    className="h-6 w-6 p-0 hover:bg-zinc-800"
+                                >
+                                    <X className="h-4 w-4" />
+                                </Button>
+                            </div>
+                            <div className="flex-1 overflow-hidden">
+                                <GoalsQuestsPanel />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Asset Library Panel */}
             {showAssetLibrary && (
                 <div className="absolute left-4 top-1/2 transform -translate-y-1/2 z-50">
@@ -631,14 +653,14 @@ function EditorGraphFlow({ threadId, projectId, onNodeSelect, highlightedNodes, 
                 </div>
             )}
 
-            {/* Timeline Component */}
-            <TimelinePanel
+            {/* Timeline Component - Removed for now */}
+            {/* <TimelinePanel
                 showTimeline={showTimeline}
                 nodes={nodes}
                 edges={edges}
                 projectData={projectData}
                 projectId={projectId}
-            />
+            /> */}
 
             {/* Asset Details Panel */}
             {assetDetailsPanel.isOpen && assetDetailsPanel.assetId && (

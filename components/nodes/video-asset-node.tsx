@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Handle, Position, Node } from '@xyflow/react';
-import { Video, Clock, Info, Play, Pause } from 'lucide-react';
+import { Video, Clock, Info, Play, Pause, Loader2 } from 'lucide-react';
+import { useQuery } from 'convex/react';
+import { api } from '@/convex/_generated/api';
+import { Id } from '@/convex/_generated/dataModel';
 
 // Global video state management
 let currentlyPlayingVideo: string | null = null;
@@ -27,6 +30,13 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
     const [isPlaying, setIsPlaying] = useState(false);
     const [showControls, setShowControls] = useState(false);
     const videoRef = useRef<HTMLVideoElement>(null);
+
+    // Fetch asset data to check if it's analyzed
+    const assetData = useQuery(api.assets.get, { 
+        id: data.assetId as Id<"assets">
+    });
+
+    const isAnalyzing = assetData && !assetData.analyzed && (assetData.memoriesAiVideoNo || (!assetData.metadata?.analysis?.analyzedAt && assetData.type === 'video'));
 
     // Register/unregister video instance
     useEffect(() => {
@@ -69,7 +79,7 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
         e.preventDefault();
         e.stopPropagation();
 
-        if (!videoRef.current) return;
+        if (!videoRef.current || isAnalyzing) return;
 
         if (isPlaying) {
             videoRef.current.pause();
@@ -115,7 +125,9 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
 
     return (
         <div
-            className="bg-blue-600 border-2 border-blue-500 rounded-lg shadow-lg w-[360px] h-[270px] overflow-hidden relative group"
+            className={`bg-blue-600 border-2 border-blue-500 rounded-lg shadow-lg w-[360px] h-[270px] overflow-hidden relative group transition-opacity ${
+                isAnalyzing ? 'opacity-60' : 'opacity-100'
+            }`}
             onMouseEnter={() => setShowControls(true)}
             onMouseLeave={() => setShowControls(false)}
         >
@@ -142,20 +154,33 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
                             onClick={handleVideoClick}
                         />
 
-                        {/* Play/Pause Overlay */}
-                        <div
-                            className={`absolute inset-0 flex items-center justify-center transition-opacity duration-200 ${showControls || !isPlaying ? 'opacity-100' : 'opacity-0'
-                                }`}
-                            onClick={handleVideoClick}
-                        >
-                            <div className="bg-black bg-opacity-50 rounded-full p-4 hover:bg-opacity-70 transition-all">
-                                {isPlaying ? (
-                                    <Pause className="h-8 w-8 text-white" />
-                                ) : (
-                                    <Play className="h-8 w-8 text-white ml-1" />
-                                )}
+                        {/* Analyzing Overlay */}
+                        {isAnalyzing && (
+                            <div className="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center z-20">
+                                <div className="bg-blue-900 bg-opacity-90 rounded-lg p-4 flex flex-col items-center gap-2">
+                                    <Loader2 className="h-8 w-8 text-blue-200 animate-spin" />
+                                    <span className="text-blue-100 text-sm font-medium">Analyzing video...</span>
+                                </div>
                             </div>
-                        </div>
+                        )}
+
+                        {/* Play/Pause Overlay */}
+                        {!isAnalyzing && (
+                            <div
+                                className={`absolute inset-0 flex items-center justify-center transition-opacity duration-200 ${
+                                    showControls || !isPlaying ? 'opacity-100' : 'opacity-0'
+                                }`}
+                                onClick={handleVideoClick}
+                            >
+                                <div className="bg-black bg-opacity-50 rounded-full p-4 hover:bg-opacity-70 transition-all">
+                                    {isPlaying ? (
+                                        <Pause className="h-8 w-8 text-white" />
+                                    ) : (
+                                        <Play className="h-8 w-8 text-white ml-1" />
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </>
                 ) : (
                     <Video className="h-16 w-16 text-blue-200" />
@@ -171,9 +196,17 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
                 </button>
 
                 {/* Playing indicator */}
-                {isPlaying && (
+                {isPlaying && !isAnalyzing && (
                     <div className="absolute bottom-2 left-2 bg-green-500 text-white px-2 py-1 rounded text-xs font-medium">
                         Playing
+                    </div>
+                )}
+
+                {/* Analyzing indicator */}
+                {isAnalyzing && (
+                    <div className="absolute bottom-2 left-2 bg-amber-500 text-white px-2 py-1 rounded text-xs font-medium flex items-center gap-1">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Indexing
                     </div>
                 )}
             </div>
@@ -211,4 +244,4 @@ export default function VideoAssetNode({ data }: { data: VideoAssetNode['data'] 
             />
         </div>
     );
-} 
+}

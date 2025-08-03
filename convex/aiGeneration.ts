@@ -5,9 +5,14 @@ import { v } from "convex/values";
 import Replicate from "replicate";
 import { api, internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
+import OpenAI from "openai";
 
 const replicate = new Replicate({
     auth: process.env.REPLICATE_API_KEY!
+});
+
+const openai = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY!
 });
 
 // Fire-and-forget scheduling actions (called by agent tools)
@@ -601,6 +606,12 @@ export const generateFishAudio = internalAction({
             });
 
             console.log(`Successfully generated Fish Audio for project ${args.projectId}, node ${args.nodeId}`);
+            
+            // Schedule audio transcription as a separate action
+            await ctx.scheduler.runAfter(0, internal.aiGeneration.transcribeAudio, {
+                assetId: result.assetId!,
+                audioUrl: result.url,
+            });
         } catch (error) {
             console.error("Failed to generate Fish Audio:", error);
             // TODO: Update node to error state
@@ -852,6 +863,118 @@ export const generateVideoBackgroundRemoval = internalAction({
         } catch (error) {
             console.error(`Failed to remove ${args.assetType} background:`, error);
             // TODO: Update node to error state
+        }
+    },
+});
+
+export const transcribeAudio = internalAction({
+    args: {
+        assetId: v.id("assets"),
+        audioUrl: v.string(),
+    },
+    handler: async (ctx, args) => {
+        try {
+            console.log(`Starting audio transcription for asset ${args.assetId}`);
+            
+            // Fetch the audio from the URL
+            const audioResponse = await fetch(args.audioUrl);
+            if (!audioResponse.ok) {
+                throw new Error(`Failed to fetch audio: ${audioResponse.status}`);
+            }
+            
+            const audioBuffer = await audioResponse.arrayBuffer();
+            const audioBlob = new Blob([audioBuffer], { type: 'audio/wav' });
+            
+            // Create FormData for the OpenAI API
+            const formData = new FormData();
+            formData.append('file', audioBlob, 'audio.wav');
+            formData.append('model', 'whisper-1');
+            formData.append('response_format', 'verbose_json');
+            formData.append('timestamp_granularities[]', 'word');
+            
+            // Call OpenAI API directly
+            const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+                },
+                body: formData,
+            });
+            
+            if (!response.ok) {
+                throw new Error(`OpenAI API error: ${response.status} ${response.statusText}`);
+            }
+            
+            const transcription = await response.json();
+            
+            console.log("Transcription complete:", {
+                duration: transcription.duration,
+                wordCount: transcription.words?.length || 0
+            });
+            
+            // Convert OpenAI format to sentence-level chunks
+            const audioTranscriptions: Array<{
+                index: number;
+                startTime: string;
+                endTime: string;
+                content: string;
+            }> = [];
+            
+            if (transcription.words && transcription.words.length > 0) {
+                let currentSentence = {
+                    words: [] as any[],
+                    startTime: transcription.words[0].start,
+                    endTime: transcription.words[0].end,
+                    text: ''
+                };
+                
+                for (const word of transcription.words) {
+                    currentSentence.words.push(word);
+                    currentSentence.endTime = word.end;
+                    currentSentence.text += (currentSentence.text ? ' ' : '') + word.word;
+                    
+                    // Check if this word ends a sentence
+                    const endsWithPunctuation = /[.!?]$/.test(word.word);
+                    const isLastWord = word === transcription.words[transcription.words.length - 1];
+                    
+                    // Also chunk if we've accumulated enough words (e.g., 15-20 words)
+                    const shouldChunk = endsWithPunctuation || 
+                                       currentSentence.words.length >= 15 ||
+                                       isLastWord;
+                    
+                    if (shouldChunk) {
+                        audioTranscriptions.push({
+                            index: audioTranscriptions.length,
+                            startTime: currentSentence.startTime.toString(),
+                            endTime: currentSentence.endTime.toString(),
+                            content: currentSentence.text.trim()
+                        });
+                        
+                        // Start a new sentence
+                        if (!isLastWord) {
+                            const nextWord = transcription.words[transcription.words.indexOf(word) + 1];
+                            if (nextWord) {
+                                currentSentence = {
+                                    words: [],
+                                    startTime: nextWord.start,
+                                    endTime: nextWord.end,
+                                    text: ''
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // Update the asset with transcriptions
+            await ctx.runMutation(api.assets.updateTranscriptions, {
+                assetId: args.assetId,
+                audioTranscriptions,
+            });
+            
+            console.log(`Audio transcription saved for asset ${args.assetId}`);
+        } catch (error) {
+            console.error("Failed to transcribe audio:", error);
         }
     },
 }); 

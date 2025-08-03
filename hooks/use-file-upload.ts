@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Id } from '@/convex/_generated/dataModel';
-import { useUploadFile } from '@convex-dev/r2/react';
+import { useAuthToken } from '@convex-dev/auth/react';
 import { useAction } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 
@@ -16,8 +16,11 @@ export interface FileWithDescription {
 export function useFileUpload({ projectId }: UseFileUploadProps) {
     const [uploading, setUploading] = useState(false);
     const [selectedFiles, setSelectedFiles] = useState<FileWithDescription[]>([]);
-    const uploadFile = useUploadFile(api.upload);
-    const createAsset = useAction(api.upload.createAssetFromUpload);
+    const token = useAuthToken();
+    
+    // Convex actions
+    const getPresignedUrl = useAction(api.directUpload.getPresignedUploadUrl);
+    const completeUpload = useAction(api.directUpload.completeUpload);
 
     // Handle file selection (for showing in UI before upload)
     const handleFileSelection = useCallback((files: FileList) => {
@@ -53,40 +56,78 @@ export function useFileUpload({ projectId }: UseFileUploadProps) {
         console.log('📁 Starting file upload for', filesToUpload.length, 'files');
         setUploading(true);
 
-        for (let i = 0; i < filesToUpload.length; i++) {
-            const { file, description } = filesToUpload[i];
-
-            try {
-                console.log('📤 Uploading file:', file.name, `(${(file.size / (1024 * 1024)).toFixed(2)} MB)`);
-
-                // Upload file directly to R2 (handles large files without size limits)
-                const key = await uploadFile(file);
-
-                console.log('📦 File uploaded to R2 with key:', key);
-
-                // Create asset record in database with description
-                await createAsset({
-                    key,
-                    name: file.name,
-                    type: file.type,
-                    size: file.size,
-                    projectId,
-                    category: "upload",
-                    description: description || undefined, // Only pass description if it's not empty
-                });
-
-                console.log('✅ File uploaded successfully:', file.name);
-
-            } catch (error) {
-                console.error('❌ Failed to upload file:', file.name, error);
-                throw error;
+        try {
+            if (!token) {
+                throw new Error('Not authenticated');
             }
-        }
 
-        setUploading(false);
-        setSelectedFiles([]); // Clear after successful upload
-        console.log('📁 Upload process completed');
-    }, [uploadFile, createAsset, projectId, selectedFiles]);
+            for (let i = 0; i < filesToUpload.length; i++) {
+                const { file, description } = filesToUpload[i];
+
+                try {
+                    const fileSizeMB = file.size / (1024 * 1024);
+                    console.log('📤 Uploading file:', file.name, `(${fileSizeMB.toFixed(2)} MB)`);
+
+                    // Always use presigned URL approach to bypass Convex HTTP limitations
+                    console.log('📡 Using presigned URL for direct upload to Tigris');
+                    
+                    // Get presigned URL from Convex
+                    const { uploadUrl, key } = await getPresignedUrl({
+                        filename: file.name,
+                        mimeType: file.type,
+                        fileSize: file.size,
+                        projectId,
+                        category: "upload",
+                        description: description || undefined,
+                    });
+
+                    console.log('🔑 Got presigned URL, uploading directly to Tigris...');
+
+                    // Upload directly to Tigris using presigned URL
+                    const uploadResponse = await fetch(uploadUrl, {
+                        method: 'PUT',
+                        body: file,
+                        headers: {
+                            'Content-Type': file.type,
+                            'Content-Length': file.size.toString(),
+                        },
+                    });
+
+                    if (!uploadResponse.ok) {
+                        const errorText = await uploadResponse.text().catch(() => 'No error details');
+                        console.error('Tigris upload error:', uploadResponse.status, errorText);
+                        throw new Error(`Direct upload failed: ${uploadResponse.statusText}`);
+                    }
+
+                    console.log('📦 File uploaded to Tigris, completing upload...');
+
+                    // Complete the upload process
+                    await completeUpload({
+                        key,
+                        filename: file.name,
+                        mimeType: file.type,
+                        fileSize: file.size,
+                        projectId,
+                        category: "upload",
+                        description: description || undefined,
+                    });
+
+                    console.log('✅ File uploaded successfully:', file.name);
+
+                } catch (error) {
+                    console.error('❌ Failed to upload file:', file.name, error);
+                    throw error;
+                }
+            }
+
+            setUploading(false);
+            setSelectedFiles([]); // Clear after successful upload
+            console.log('📁 Upload process completed');
+        } catch (error) {
+            setUploading(false);
+            throw error;
+        }
+    }, [token, projectId, selectedFiles, getPresignedUrl, completeUpload]);
 
     // Handle drag and drop (for immediate selection)
     const handleDrop = useCallback((event: React.DragEvent) => {
@@ -113,4 +154,4 @@ export function useFileUpload({ projectId }: UseFileUploadProps) {
         handleDrop,
         handleDragOver,
     };
-} 
+}

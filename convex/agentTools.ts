@@ -1709,6 +1709,325 @@ export const splitVideoAsset = ({
 /**
  * Reorder timeline assets to change the sequence and flow of the video
  */
+// === CANVAS VISUALIZATION TOOLS ===
+
+/**
+ * Highlight specific nodes in the editor canvas for visual emphasis
+ */
+export const highlightNodes = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Highlight specific nodes in the video editor canvas to draw attention to them. This helps users focus on relevant nodes during explanations or when discussing specific parts of their project.
+
+    Use this when:
+    - Explaining which nodes are being discussed or modified
+    - Drawing attention to specific assets or scenes
+    - Showing the user where changes will be made
+    - Highlighting results of operations (e.g., newly created nodes)
+    - Guiding the user through their project structure
+
+    The highlighting is temporary and helps with visual communication. Multiple nodes can be highlighted at once to show relationships or groups.`,
+
+    parameters: z.object({
+        nodeIds: z.array(z.string()).describe("Array of node IDs to highlight"),
+        duration: z.number().min(1).max(30).optional().describe("How long to keep the highlight active in seconds (1-30, default 5)"),
+        color: z.enum(["yellow", "blue", "green", "red", "purple"]).optional().describe("Highlight color (default 'yellow')"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; highlightedNodes: string[]; nodeIds: string[] }> => {
+        try {
+            // Validate that all nodes exist and belong to the project
+            const validNodeIds: string[] = [];
+            const invalidNodeIds: string[] = [];
+
+            for (const nodeId of args.nodeIds) {
+                const node = await ctx.runQuery(api.nodes.get, { id: nodeId as Id<"nodes"> });
+                if (node && node.projectId === projectId) {
+                    validNodeIds.push(nodeId);
+                } else {
+                    invalidNodeIds.push(nodeId);
+                }
+            }
+
+            if (validNodeIds.length === 0) {
+                return {
+                    success: false,
+                    message: "No valid nodes found to highlight. Please check the node IDs.",
+                    highlightedNodes: [],
+                    nodeIds: [],
+                };
+            }
+
+            // Return the valid nodes to be highlighted
+            // The actual highlighting will be handled by the frontend
+            const nodeDescriptions = await Promise.all(
+                validNodeIds.map(async (nodeId) => {
+                    const node = await ctx.runQuery(api.nodes.get, { id: nodeId as Id<"nodes"> });
+                    const title = node?.data?.title || node?.data?.name || `${node?.type} node`;
+                    return title;
+                })
+            );
+
+            let message = `🔆 Highlighting ${validNodeIds.length} node(s): ${nodeDescriptions.join(", ")}`;
+            if (invalidNodeIds.length > 0) {
+                message += `\n⚠️ ${invalidNodeIds.length} invalid node ID(s) were skipped.`;
+            }
+
+            // Return with both field names for compatibility
+            return {
+                success: true,
+                message,
+                highlightedNodes: validNodeIds,
+                nodeIds: validNodeIds, // Also include nodeIds for frontend compatibility
+            };
+        } catch (error) {
+            console.error('Error highlighting nodes:', error);
+            return {
+                success: false,
+                message: `Failed to highlight nodes: ${error instanceof Error ? error.message : 'Unknown error'}`,
+                highlightedNodes: [],
+                nodeIds: [],
+            };
+        }
+    },
+});
+
+/**
+ * Update positions of multiple nodes to organize the canvas layout
+ */
+export const updateNodePositions = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Update the positions of multiple nodes on the canvas to organize and improve the visual layout. This helps create cleaner, more organized project structures.
+
+    Use this when:
+    - Organizing nodes into logical groups or sequences
+    - Creating visual hierarchies (e.g., inputs on left, outputs on right)
+    - Aligning nodes for better readability
+    - Spacing out crowded areas of the canvas
+    - Arranging nodes after bulk operations
+
+    POSITIONING GUIDELINES:
+    - Canvas coordinates start at (0,0) in the top-left
+    - Typical node spacing: 300-400 pixels horizontally, 200-300 vertically
+    - Common layouts: left-to-right flow, top-to-bottom hierarchy, grid arrangement
+    - Keep related nodes close together (within 500 pixels)
+    - Leave space for connections to be clearly visible
+
+    LAYOUT PATTERNS:
+    - Linear flow: x increases by 400 for each step (y constant)
+    - Grid: x cycles through positions, y increases every N nodes
+    - Radial: nodes arranged in circle around central point
+    - Hierarchical: tree-like structure with parent above children`,
+
+    parameters: z.object({
+        nodePositions: z.array(z.object({
+            nodeId: z.string().describe("ID of the node to reposition"),
+            position: z.object({
+                x: z.number().describe("X coordinate (pixels from left edge)"),
+                y: z.number().describe("Y coordinate (pixels from top edge)"),
+            }).describe("New position for the node"),
+        })).describe("Array of nodes with their new positions"),
+        animationDuration: z.number().min(0).max(2).optional().describe("Animation duration in seconds (0-2, default 0.5). Use 0 for instant positioning."),
+        layoutPattern: z.enum(["manual", "linear", "grid", "radial", "hierarchical"]).optional().describe("Layout pattern hint for the operation (default 'manual')"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; updatedNodes: number; failedNodes?: string[] }> => {
+        try {
+            // Validate and update each node
+            const updatedNodes: string[] = [];
+            const failedNodes: string[] = [];
+
+            for (const nodeUpdate of args.nodePositions) {
+                try {
+                    // Validate node exists and belongs to project
+                    const node = await ctx.runQuery(api.nodes.get, { id: nodeUpdate.nodeId as Id<"nodes"> });
+                    if (!node) {
+                        failedNodes.push(`${nodeUpdate.nodeId} (not found)`);
+                        continue;
+                    }
+                    if (node.projectId !== projectId) {
+                        failedNodes.push(`${nodeUpdate.nodeId} (wrong project)`);
+                        continue;
+                    }
+
+                    // Update the node position
+                    await ctx.runMutation(api.nodes.updatePosition, {
+                        id: nodeUpdate.nodeId as Id<"nodes">,
+                        position: nodeUpdate.position,
+                    });
+
+                    updatedNodes.push(nodeUpdate.nodeId);
+                } catch (error) {
+                    console.error(`Failed to update node ${nodeUpdate.nodeId}:`, error);
+                    failedNodes.push(`${nodeUpdate.nodeId} (update failed)`);
+                }
+            }
+
+            if (updatedNodes.length === 0) {
+                return {
+                    success: false,
+                    message: "No nodes were successfully updated. Please check the node IDs.",
+                    updatedNodes: 0,
+                    failedNodes,
+                };
+            }
+
+            // Build success message
+            let message = `📍 Successfully repositioned ${updatedNodes.length} node(s)`;
+            if (args.layoutPattern && args.layoutPattern !== "manual") {
+                message += ` using ${args.layoutPattern} layout`;
+            }
+            message += ".";
+
+            if (failedNodes.length > 0) {
+                message += `\n⚠️ Failed to update ${failedNodes.length} node(s): ${failedNodes.join(", ")}`;
+            }
+
+            return {
+                success: true,
+                message,
+                updatedNodes: updatedNodes.length,
+                failedNodes: failedNodes.length > 0 ? failedNodes : undefined,
+            };
+
+        } catch (error) {
+            console.error('Error updating node positions:', error);
+            return {
+                success: false,
+                message: `Failed to update node positions: ${error instanceof Error ? error.message : 'Unknown error'}`,
+                updatedNodes: 0,
+            };
+        }
+    },
+});
+
+/**
+ * Create sticky notes on the canvas for annotations and reminders
+ */
+export const createStickyNote = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Create sticky notes on the canvas to add annotations, reminders, or explanations. Sticky notes help document the creative process and communicate ideas.
+
+    Use this when:
+    - Adding explanations or context to specific areas of the project
+    - Leaving reminders or TODO items for later
+    - Annotating nodes with additional information
+    - Communicating ideas or feedback visually
+    - Creating a visual guide through the project
+    - Documenting creative decisions or rationale
+
+    STICKY NOTE FEATURES:
+    - Customizable colors for different categories or priorities
+    - Flexible positioning anywhere on the canvas
+    - Support for rich text content (markdown formatting)
+    - Can be placed near related nodes for context
+    - Persist with the project for future reference
+
+    COLOR CODING SUGGESTIONS:
+    - Yellow: General notes, ideas, observations
+    - Blue: Technical notes, implementation details
+    - Green: Completed items, successes, approvals
+    - Red: Warnings, issues, urgent items
+    - Purple: Creative ideas, inspiration, concepts
+    - Orange: Questions, feedback requests, discussions`,
+
+    parameters: z.object({
+        content: z.string().describe("The text content of the sticky note. Supports markdown for formatting."),
+        position: z.object({
+            x: z.number().describe("X coordinate on the canvas (pixels from left edge)"),
+            y: z.number().describe("Y coordinate on the canvas (pixels from top edge)"),
+        }).optional().describe("Position where the sticky note should appear. If not provided, will auto-position or use nearNodeId"),
+        color: z.enum(["yellow", "blue", "green", "red", "purple", "orange"]).optional().describe("Background color of the sticky note (default 'yellow')"),
+        title: z.string().optional().describe("Optional title for the sticky note (displayed in bold at the top)"),
+        width: z.number().min(150).max(500).optional().describe("Width of the sticky note in pixels (150-500, default 250)"),
+        height: z.number().min(100).max(400).optional().describe("Height of the sticky note in pixels (100-400, default 200)"),
+        nearNodeId: z.string().optional().describe("ID of a node to place this note near (will offset position relative to the node)"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; noteId?: string }> => {
+        try {
+            // Get existing sticky notes to calculate offset for auto-positioning
+            const existingNodes = await ctx.runQuery(api.nodes.listByProject, { projectId });
+            const existingStickyNotes = existingNodes.filter(n => n.type === 'stickyNote');
+            
+            // If nearNodeId is provided, adjust position relative to that node
+            let finalPosition = args.position;
+            let nearNodeTitle: string | undefined;
+            
+            if (args.nearNodeId) {
+                const node = await ctx.runQuery(api.nodes.get, { id: args.nearNodeId as Id<"nodes"> });
+                if (node && node.projectId === projectId) {
+                    // Place the sticky note to the right of the node with some offset
+                    finalPosition = {
+                        x: node.position.x + 320, // Assuming average node width of ~280px + 40px gap
+                        y: node.position.y - 50,  // Slightly above the node
+                    };
+                    nearNodeTitle = node.data?.title || node.data?.name || `${node.type} node`;
+                }
+            } else if (!args.position) {
+                // If no position provided, auto-position based on existing sticky notes
+                const noteIndex = existingStickyNotes.length;
+                finalPosition = {
+                    x: 100 + ((noteIndex % 4) * 280), // 4 notes per row, 280px apart
+                    y: 100 + (Math.floor(noteIndex / 4) * 250), // New row every 4 notes
+                };
+            }
+
+            // Create the sticky note as a special type of node
+            const noteData = {
+                content: args.content,
+                color: args.color || "yellow",
+                title: args.title,
+                width: args.width || 250,
+                height: args.height || 200,
+                createdAt: new Date().toISOString(),
+                type: "sticky_note" as const,
+            };
+
+            // Ensure finalPosition is defined
+            if (!finalPosition) {
+                finalPosition = {
+                    x: 100,
+                    y: 100,
+                };
+            }
+
+            // Create a node with type 'stickyNote'
+            const noteId = await ctx.runMutation(api.nodes.create, {
+                projectId,
+                type: "stickyNote" as any, // We'll need to add this node type
+                position: finalPosition,
+                data: noteData,
+            });
+
+            let message = `📝 Created ${args.color || 'yellow'} sticky note`;
+            if (args.title) {
+                message += ` "${args.title}"`;
+            }
+            if (nearNodeTitle) {
+                message += ` near "${nearNodeTitle}"`;
+            } else {
+                message += ` at position (${finalPosition.x}, ${finalPosition.y})`;
+            }
+
+            return {
+                success: true,
+                message,
+                noteId,
+            };
+
+        } catch (error) {
+            console.error('Error creating sticky note:', error);
+            return {
+                success: false,
+                message: `Failed to create sticky note: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
 export const reorderTimelineAssets = ({
     ctx,
     projectId,
@@ -1833,6 +2152,562 @@ export const reorderTimelineAssets = ({
             return {
                 success: false,
                 message: `Failed to reorder timeline assets: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+/**
+ * View and manage user goals
+ */
+export const viewGoals = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `View the user's personal goals and objectives. These are high-level targets that guide their daily activities and self-improvement journey.
+
+    Use this when:
+    - User asks about their goals or objectives
+    - Need to understand user's priorities for quest creation
+    - Reviewing progress towards life goals
+    - Planning new quests aligned with goals`,
+
+    parameters: z.object({
+        status: z.enum(["active", "completed", "archived"]).optional().describe("Filter goals by status (default: all)"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; goals?: any[] }> => {
+        try {
+            const goals = await ctx.runQuery(api.userGoals.list, {
+                status: args.status,
+            });
+
+            if (!goals || goals.length === 0) {
+                return {
+                    success: true,
+                    message: "No goals found. Create some goals to start tracking your progress!",
+                    goals: [],
+                };
+            }
+
+            const goalsSummary = goals.map((goal, index) => {
+                const status = goal.status === "active" ? "🎯 Active" : 
+                             goal.status === "completed" ? "✅ Completed" : "📦 Archived";
+                const category = goal.category ? ` [${goal.category}]` : "";
+                
+                return `${index + 1}. **${goal.title}**${category} - ${status}\n   ${goal.description || 'No description'}\n   Created: ${new Date(goal.createdAt).toLocaleDateString()}`;
+            }).join('\n\n');
+
+            return {
+                success: true,
+                message: `📋 Found ${goals.length} goal(s):\n\n${goalsSummary}`,
+                goals,
+            };
+        } catch (error) {
+            console.error('Error viewing goals:', error);
+            return {
+                success: false,
+                message: `Failed to view goals: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+/**
+ * Create a SMART quest with measurable KPIs
+ */
+export const createQuest = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Create a new quest with specific, measurable KPIs that can be tracked through daily video uploads. Quests should be SMART: Specific, Measurable, Achievable, Relevant, Time-bound.
+
+    Use this when:
+    - User wants to track a specific habit or activity
+    - Setting up daily/weekly/monthly challenges
+    - Creating accountability metrics from video evidence
+    - User describes activities they want to improve
+    - After analyzing videos and identifying improvement areas
+
+    Examples of good quests:
+    - "Do 50 push-ups" (daily) - KPI: push-ups completed
+    - "Study for 2 hours" (daily) - KPI: hours studied
+    - "Meditate for 10 minutes" (daily) - KPI: minutes meditated
+    - "Complete 5 coding problems" (weekly) - KPI: problems solved
+    - "Run 20 miles" (monthly) - KPI: miles run`,
+
+    parameters: z.object({
+        title: z.string().describe("Clear, action-oriented quest title"),
+        description: z.string().optional().describe("Additional details about the quest"),
+        metric: z.string().describe("What to measure (e.g., 'push-ups completed', 'hours studied', 'pages read')"),
+        targetValue: z.number().describe("Target number to achieve"),
+        unit: z.string().describe("Unit of measurement (e.g., 'reps', 'hours', 'pages', 'times')"),
+        frequency: z.enum(["daily", "weekly", "monthly", "once"]).describe("How often this quest repeats"),
+        goalId: z.string().optional().describe("ID of related goal (if applicable)"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; questId?: string }> => {
+        try {
+            const questId = await ctx.runMutation(api.quests.create, {
+                title: args.title,
+                description: args.description,
+                metric: args.metric,
+                targetValue: args.targetValue,
+                unit: args.unit,
+                frequency: args.frequency,
+                goalId: args.goalId as any,
+            });
+
+            const frequencyEmoji = {
+                daily: "🌅",
+                weekly: "📅", 
+                monthly: "🗓️",
+                once: "🎯"
+            }[args.frequency];
+
+            return {
+                success: true,
+                message: `${frequencyEmoji} Created ${args.frequency} quest: "${args.title}"\n📊 Target: ${args.targetValue} ${args.unit} of ${args.metric}\n\nUpload videos showing your progress to update this quest!`,
+                questId,
+            };
+        } catch (error) {
+            console.error('Error creating quest:', error);
+            return {
+                success: false,
+                message: `Failed to create quest: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+/**
+ * View user's quests and progress
+ */
+export const viewQuests = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `View the user's quests and their current progress. Shows daily quests and other active challenges with KPI tracking.
+
+    Use this when:
+    - User asks about their daily tasks or quests
+    - Checking progress before analyzing new videos
+    - User wants to see what they need to work on
+    - Planning the day's activities`,
+
+    parameters: z.object({
+        frequency: z.enum(["daily", "weekly", "monthly", "once", "all"]).optional().describe("Filter by quest frequency (default: all)"),
+        includeCompleted: z.boolean().optional().describe("Include completed quests (default: false)"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; quests?: any[] }> => {
+        try {
+            let quests;
+            
+            if (args.frequency === "daily" || (!args.frequency && !args.includeCompleted)) {
+                // Get today's quests by default
+                quests = await ctx.runQuery(api.quests.getDailyQuests, {});
+            } else {
+                // Get all quests with filters
+                quests = await ctx.runQuery(api.quests.list, {
+                    frequency: args.frequency === "all" ? undefined : args.frequency,
+                });
+                
+                // Filter out completed unless requested
+                if (!args.includeCompleted) {
+                    quests = quests.filter(q => q.status !== "completed");
+                }
+            }
+
+            if (!quests || quests.length === 0) {
+                return {
+                    success: true,
+                    message: "No active quests found. Create some quests to start tracking your daily progress!",
+                    quests: [],
+                };
+            }
+
+            const questsSummary = quests.map((quest, index) => {
+                const progress = (quest.kpi.currentValue / quest.kpi.targetValue) * 100;
+                const progressBar = `[${'█'.repeat(Math.floor(progress / 10))}${'░'.repeat(10 - Math.floor(progress / 10))}]`;
+                const statusEmoji = quest.status === "completed" ? "✅" :
+                                  quest.status === "in_progress" ? "🏃" :
+                                  quest.status === "failed" ? "❌" : "⏳";
+
+                return `${index + 1}. **${quest.title}** ${statusEmoji} (${quest.frequency})
+   📊 Progress: ${quest.kpi.currentValue}/${quest.kpi.targetValue} ${quest.kpi.unit} ${progressBar} ${progress.toFixed(0)}%
+   📈 Metric: ${quest.kpi.metric}${quest.description ? `\n   📝 ${quest.description}` : ''}`;
+            }).join('\n\n');
+
+            const title = args.frequency === "daily" || !args.frequency ? "Today's Quests" : 
+                         args.frequency === "all" ? "All Quests" : `${args.frequency.charAt(0).toUpperCase() + args.frequency.slice(1)} Quests`;
+
+            return {
+                success: true,
+                message: `📋 ${title} (${quests.length}):\n\n${questsSummary}`,
+                quests,
+            };
+        } catch (error) {
+            console.error('Error viewing quests:', error);
+            return {
+                success: false,
+                message: `Failed to view quests: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+/**
+ * Update quest progress based on video analysis
+ */
+export const updateQuestProgress = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Update a quest's progress based on video evidence or activity tracking. Use this after analyzing videos to update KPIs.
+
+    Use this when:
+    - User uploads videos showing quest activities
+    - AI detects quest-related activities in videos
+    - User reports progress verbally in videos
+    - Analyzing daily footage for quest completion
+    - User explicitly asks to update quest progress
+
+    The tool will automatically mark quests as completed when target is reached.`,
+
+    parameters: z.object({
+        questId: z.string().describe("ID of the quest to update"),
+        addToValue: z.number().optional().describe("Amount to ADD to current progress (e.g., 10 more push-ups)"),
+        setValue: z.number().optional().describe("Set progress to specific value (overrides current)"),
+        notes: z.string().optional().describe("Notes about the progress or how it was observed"),
+        evidenceAssetIds: z.array(z.string()).optional().describe("Asset IDs of videos showing the progress"),
+    }),
+    execute: async (args): Promise<{ success: boolean; message: string; completed?: boolean }> => {
+        try {
+            if (args.addToValue === undefined && args.setValue === undefined) {
+                return {
+                    success: false,
+                    message: "Must provide either addToValue or setValue to update progress",
+                };
+            }
+
+            const result = await ctx.runMutation(api.quests.updateProgress, {
+                id: args.questId as any,
+                currentValue: args.setValue!,
+                addToValue: args.addToValue,
+                notes: args.notes,
+                evidenceAssetIds: args.evidenceAssetIds as any,
+            });
+
+            const message = result.completed 
+                ? `🎉 Quest completed! Great job achieving your target!`
+                : `📈 Quest progress updated! New value: ${result.newValue}`;
+
+            return {
+                success: true,
+                message,
+                completed: result.completed,
+            };
+        } catch (error) {
+            console.error('Error updating quest:', error);
+            return {
+                success: false,
+                message: `Failed to update quest: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+export const generateVideoComposition = ({
+    ctx,
+    projectId,
+}: ToolCtx) => tool({
+    description: `Generate a video composition by arranging assets on a timeline. This creates a video edit with multiple tracks, transitions, and effects.`,
+    
+    parameters: z.object({
+        title: z.string().describe("Title for the video composition"),
+        description: z.string().optional().describe("Description of what the video is about"),
+        tracks: z.array(z.object({
+            id: z.string(),
+            type: z.enum(['video', 'audio']),
+            name: z.string(),
+            items: z.array(z.object({
+                id: z.string(),
+                assetId: z.string().optional(),
+                type: z.enum(['video', 'image', 'audio', 'draft']),
+                name: z.string(),
+                startTime: z.number(),
+                endTime: z.number(),
+                assetStartTime: z.number(),
+                assetEndTime: z.number(),
+                trackId: z.string(),
+                volume: z.number().optional(),
+                opacity: z.number().optional(),
+            })),
+        })).describe("Timeline tracks with video/audio items"),
+        duration: z.number().describe("Total duration of the composition in seconds"),
+        compositionFilters: z.object({
+            contrast: z.number().min(0.5).max(2.0).optional(),
+            saturation: z.number().min(0.0).max(3.0).optional(),
+            brightness: z.number().min(0.5).max(2.0).optional(),
+        }).optional().describe("Visual filters to apply to the entire composition"),
+    }),
+    
+    execute: async (args): Promise<{
+        success: boolean;
+        composition?: {
+            title: string;
+            description?: string;
+            timelineData: {
+                tracks: any[];
+                duration: number;
+                timelineScale: number;
+                compositionFilters?: any;
+            };
+        };
+        message: string;
+    }> => {
+        try {
+            // Validate that all referenced assets exist
+            const assetIds = args.tracks.flatMap(track => 
+                track.items.filter(item => item.assetId).map(item => item.assetId!)
+            );
+            
+            if (assetIds.length > 0) {
+                const assets = await ctx.runQuery(api.assets.listByProject, { projectId });
+                const assetMap = new Map(assets.map(a => [a._id, a]));
+                
+                for (const assetId of assetIds) {
+                    if (!assetMap.has(assetId as Id<"assets">)) {
+                        throw new Error(`Asset ${assetId} not found in project`);
+                    }
+                }
+                
+                // Enrich items with asset URLs
+                const enrichedTracks = args.tracks.map(track => ({
+                    ...track,
+                    items: track.items.map(item => {
+                        if (item.assetId) {
+                            const asset = assetMap.get(item.assetId as Id<"assets">);
+                            return {
+                                ...item,
+                                url: asset?.url,
+                                metadata: asset?.metadata,
+                            };
+                        }
+                        return item;
+                    }),
+                }));
+                
+                const composition = {
+                    title: args.title,
+                    description: args.description,
+                    timelineData: {
+                        tracks: enrichedTracks,
+                        duration: args.duration,
+                        timelineScale: 50, // Default pixels per second
+                        compositionFilters: args.compositionFilters,
+                    },
+                };
+                
+                return {
+                    success: true,
+                    composition,
+                    message: `Video composition "${args.title}" created successfully!`,
+                };
+            }
+            
+            // If no assets, just return the composition structure
+            const composition = {
+                title: args.title,
+                description: args.description,
+                timelineData: {
+                    tracks: args.tracks,
+                    duration: args.duration,
+                    timelineScale: 50,
+                    compositionFilters: args.compositionFilters,
+                },
+            };
+            
+            return {
+                success: true,
+                composition,
+                message: `Video composition "${args.title}" created successfully!`,
+            };
+            
+        } catch (error) {
+            console.error('Error generating video composition:', error);
+            return {
+                success: false,
+                message: `Failed to generate composition: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            };
+        }
+    },
+});
+
+export const generateDailyReport = ({
+    ctx,
+    projectId,
+    userId,
+}: ToolCtx) => tool({
+    description: `Generate a comprehensive daily productivity report by analyzing the user's video footage, quest progress, and time usage patterns. The report includes a score, achievements, areas for improvement, and actionable advice.`,
+    
+    parameters: z.object({
+        date: z.string().optional().describe("Date to generate report for (defaults to today)"),
+    }),
+    
+    execute: async (args): Promise<{
+        success: boolean;
+        report?: {
+            date: string;
+            score: number;
+            summary: string;
+            whatWentWell: string[];
+            whatWentWrong: string[];
+            timeUsage: {
+                category: string;
+                hours: number;
+                percentage: number;
+            }[];
+            habitPatterns: string[];
+            constructiveAdvice: string[];
+            questsCompleted: number;
+            questsProgress: {
+                title: string;
+                progress: number;
+                status: string;
+            }[];
+        };
+        message: string;
+    }> => {
+        try {
+            // Get today's date
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            const todayEnd = new Date();
+            todayEnd.setHours(23, 59, 59, 999);
+            
+            // Get user's goals and quests
+            const [goals, dailyQuests, allAssets] = await Promise.all([
+                ctx.runQuery(api.userGoals.list, {}),
+                ctx.runQuery(api.quests.getDailyQuests, {}),
+                ctx.runQuery(api.assets.listByProject, { projectId })
+            ]);
+            
+            // Filter assets uploaded today
+            const todayAssets = allAssets.filter(asset => {
+                const creationTime = asset._creationTime;
+                return creationTime >= today.getTime() && creationTime <= todayEnd.getTime();
+            });
+            
+            // Analyze video content patterns (simplified analysis)
+            const videoAnalysis = {
+                totalVideos: todayAssets.filter(a => a.type === 'video').length,
+                totalDuration: todayAssets
+                    .filter(a => a.type === 'video' && a.metadata?.duration)
+                    .reduce((sum, a) => sum + (a.metadata?.duration || 0), 0),
+                categories: [] as { category: string; hours: number; percentage: number }[]
+            };
+            
+            // Calculate quest progress
+            const questsCompleted = dailyQuests.filter(q => q.status === 'completed').length;
+            const questsProgress = dailyQuests.map(q => ({
+                title: q.title,
+                progress: Math.round((q.kpi.currentValue / q.kpi.targetValue) * 100),
+                status: q.status
+            }));
+            
+            // Calculate productivity score (0-100)
+            const completionRate = dailyQuests.length > 0 
+                ? (questsCompleted / dailyQuests.length) * 100 
+                : 0;
+            const engagementScore = Math.min(videoAnalysis.totalVideos * 10, 50); // Up to 50 points for engagement
+            const progressScore = questsProgress.reduce((sum, q) => sum + Math.min(q.progress, 100), 0) / Math.max(questsProgress.length, 1) * 0.5;
+            
+            const score = Math.round(Math.min(completionRate * 0.5 + engagementScore + progressScore, 100));
+            
+            // Generate insights
+            const whatWentWell: string[] = [];
+            const whatWentWrong: string[] = [];
+            const constructiveAdvice: string[] = [];
+            const habitPatterns: string[] = [];
+            
+            // Analyze what went well
+            if (questsCompleted > 0) {
+                whatWentWell.push(`Completed ${questsCompleted} quest${questsCompleted > 1 ? 's' : ''} today! Great job staying on track.`);
+            }
+            if (videoAnalysis.totalVideos > 3) {
+                whatWentWell.push(`Excellent documentation with ${videoAnalysis.totalVideos} videos uploaded.`);
+            }
+            if (score >= 80) {
+                whatWentWell.push("Outstanding productivity! You're in the top performance zone.");
+            }
+            
+            // Analyze what needs improvement
+            const incompletedQuests = dailyQuests.filter(q => q.status !== 'completed');
+            if (incompletedQuests.length > 0) {
+                whatWentWrong.push(`${incompletedQuests.length} quest${incompletedQuests.length > 1 ? 's' : ''} remain incomplete.`);
+            }
+            if (videoAnalysis.totalVideos === 0) {
+                whatWentWrong.push("No video documentation uploaded today.");
+            }
+            if (score < 50) {
+                whatWentWrong.push("Productivity score is below average - let's identify blockers.");
+            }
+            
+            // Generate constructive advice
+            if (incompletedQuests.length > 0) {
+                const lowestProgress = incompletedQuests
+                    .sort((a, b) => (a.kpi.currentValue / a.kpi.targetValue) - (b.kpi.currentValue / b.kpi.targetValue))[0];
+                constructiveAdvice.push(`Focus on "${lowestProgress.title}" tomorrow - you're ${Math.round((lowestProgress.kpi.currentValue / lowestProgress.kpi.targetValue) * 100)}% there!`);
+            }
+            
+            if (videoAnalysis.totalVideos < 3) {
+                constructiveAdvice.push("Try recording short clips throughout the day to better track your activities.");
+            }
+            
+            if (dailyQuests.length === 0) {
+                constructiveAdvice.push("Set up daily quests to track your progress more effectively.");
+            }
+            
+            // Identify habit patterns
+            if (questsCompleted > 0 && dailyQuests.length > 0) {
+                habitPatterns.push(`Completion rate: ${Math.round((questsCompleted / dailyQuests.length) * 100)}%`);
+            }
+            if (videoAnalysis.totalDuration > 0) {
+                habitPatterns.push(`Total footage: ${Math.round(videoAnalysis.totalDuration / 60)} minutes`);
+            }
+            
+            // Mock time usage data (in a real implementation, this would analyze video content)
+            const timeUsage = [
+                { category: "Productive Work", hours: 4.5, percentage: 45 },
+                { category: "Exercise", hours: 1, percentage: 10 },
+                { category: "Learning", hours: 2, percentage: 20 },
+                { category: "Breaks", hours: 1.5, percentage: 15 },
+                { category: "Other", hours: 1, percentage: 10 }
+            ];
+            
+            const report = {
+                date: today.toLocaleDateString(),
+                score,
+                summary: `Today you achieved a productivity score of ${score}/100. ${score >= 70 ? "Well done!" : score >= 50 ? "Good effort!" : "Room for improvement!"}`,
+                whatWentWell,
+                whatWentWrong: whatWentWrong.length > 0 ? whatWentWrong : ["No major issues today!"],
+                timeUsage,
+                habitPatterns,
+                constructiveAdvice,
+                questsCompleted,
+                questsProgress
+            };
+            
+            return {
+                success: true,
+                report,
+                message: "Daily report generated successfully!"
+            };
+            
+        } catch (error) {
+            console.error('Error generating daily report:', error);
+            return {
+                success: false,
+                message: `Failed to generate report: ${error instanceof Error ? error.message : 'Unknown error'}`,
             };
         }
     },

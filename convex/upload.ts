@@ -1,26 +1,30 @@
 // convex/upload.ts
-import { R2 } from "@convex-dev/r2";
-import { components, api, internal } from "./_generated/api";
-import { action } from "./_generated/server";
+import { tigris } from "./tigris";
+import { api, internal } from "./_generated/api";
+import { action, mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 
-export const r2 = new R2(components.r2);
-
-export const { generateUploadUrl, syncMetadata } = r2.clientApi({
-    checkUpload: async (ctx, bucket) => {
+// Generate upload URL for direct client uploads
+export const generateUploadUrl = mutation({
+    args: {},
+    handler: async (ctx) => {
         // Ensure user is authenticated
         const userId = await getAuthUserId(ctx);
         if (!userId) {
             throw new Error("Unauthorized");
         }
-        // Don't return anything - function should return void
-    },
-    onUpload: async (ctx, key) => {
-        // This runs when syncMetadata is called after the file is uploaded
-        console.log("File uploaded with key:", key);
-        // The actual asset creation will be handled in our custom upload hook
+        
+        // For Tigris, we'll use a different approach
+        // Since Tigris requires the actual file upload through our backend
+        // We'll return a simple identifier that the client can use
+        const uploadId = `upload_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+        
+        return {
+            uploadUrl: uploadId, // This will be used as a reference
+            storageId: uploadId,
+        };
     },
 });
 
@@ -49,13 +53,15 @@ export const store = action({
     }) => {
         const blob = new Blob([bytes], { type: mimeType });
 
-        // Upload to R2 and get the key
-        const key = await r2.store(ctx, blob, {
+        // Upload to Tigris and get the key
+        const key = await tigris.store(blob, {
             type: mimeType,
+            prefix: category,
+            filename: filename,
         });
 
-        // Get the signed URL with 1 day expiration
-        const url = await r2.getUrl(key, { expiresIn: 60 * 60 * 24 });
+        // Get the signed URL with maximum allowed expiration (7 days)
+        const url = await tigris.getUrl(key);
 
         // If projectId is provided, store in assets table
         // Determine asset type from MIME type
@@ -89,6 +95,39 @@ export const store = action({
             });
         }
 
+        // Automatically add the asset to the scene
+        if (assetType === "video" || assetType === "audio" || assetType === "image") {
+            try {
+                // Get existing nodes to calculate position
+                const existingNodes = await ctx.runQuery(api.nodes.listByProject, { projectId });
+                
+                // Calculate position - place it to the right of existing nodes
+                let x = 400; // Default x position
+                let y = 200; // Default y position
+                
+                if (existingNodes.length > 0) {
+                    // Find the rightmost node
+                    const rightmostNode = existingNodes.reduce((rightmost, node) => 
+                        node.position.x > rightmost.position.x ? node : rightmost
+                    );
+                    x = rightmostNode.position.x + 400; // Place 400px to the right
+                    y = rightmostNode.position.y; // Same y level as rightmost node
+                }
+                
+                await ctx.runMutation(api.nodes.createFromAsset, {
+                    projectId,
+                    assetId,
+                    assetType: assetType as "video" | "audio" | "image",
+                    position: { x, y }
+                });
+                
+                console.log(`✅ Asset automatically added to scene at position (${x}, ${y})`);
+            } catch (error) {
+                console.error("Failed to add asset to scene:", error);
+                // Don't fail the upload if adding to scene fails
+            }
+        }
+
         return {
             assetId,
             key,
@@ -106,7 +145,7 @@ export const store = action({
     },
 });
 
-// Create asset record after R2 upload
+// Create asset record after upload
 export const createAssetFromUpload = action({
     args: {
         key: v.string(),
@@ -120,14 +159,14 @@ export const createAssetFromUpload = action({
         generationModel: v.optional(v.string()),
         generationParams: v.optional(v.any()),
     },
-    handler: async (ctx, args) => {
+    handler: async (ctx, args): Promise<{ success: boolean, assetId: Id<"assets"> }> => {
         const userId = await getAuthUserId(ctx);
         if (!userId) {
             throw new Error("Unauthorized");
         }
 
-        // Get the URL for the uploaded file with 1 day expiration
-        const url = await r2.getUrl(args.key, { expiresIn: 60 * 60 * 24 });
+        // Get the URL for the uploaded file with maximum allowed expiration (7 days)
+        const url = await tigris.getUrl(args.key);
 
         // Determine asset type from MIME type
         let assetType: "video" | "audio" | "image" | "text" | "other" = "other";
@@ -162,7 +201,40 @@ export const createAssetFromUpload = action({
             });
         }
 
-        return { success: true };
+        // Automatically add the asset to the scene
+        if (assetType === "video" || assetType === "audio" || assetType === "image") {
+            try {
+                // Get existing nodes to calculate position
+                const existingNodes = await ctx.runQuery(api.nodes.listByProject, { projectId: args.projectId });
+                
+                // Calculate position - place it to the right of existing nodes
+                let x = 400; // Default x position
+                let y = 200; // Default y position
+                
+                if (existingNodes.length > 0) {
+                    // Find the rightmost node
+                    const rightmostNode = existingNodes.reduce((rightmost, node) => 
+                        node.position.x > rightmost.position.x ? node : rightmost
+                    );
+                    x = rightmostNode.position.x + 400; // Place 400px to the right
+                    y = rightmostNode.position.y; // Same y level as rightmost node
+                }
+                
+                await ctx.runMutation(api.nodes.createFromAsset, {
+                    projectId: args.projectId,
+                    assetId: assetId,
+                    assetType: assetType as "video" | "audio" | "image",
+                    position: { x, y }
+                });
+                
+                console.log(`✅ Asset automatically added to scene at position (${x}, ${y})`);
+            } catch (error) {
+                console.error("Failed to add asset to scene:", error);
+                // Don't fail the upload if adding to scene fails
+            }
+        }
+
+        return { success: true, assetId };
     },
 });
 
@@ -194,5 +266,46 @@ export const triggerAssetAnalysis = action({
         });
 
         return { success: true };
+    },
+});
+
+// Direct file upload for larger files
+export const uploadFile = action({
+    args: {
+        filename: v.string(),
+        mimeType: v.string(),
+        bytes: v.bytes(),
+        projectId: v.id("projects"),
+        category: v.union(v.literal("upload"), v.literal("artifact")),
+        description: v.optional(v.string()),
+    },
+    handler: async (ctx, args): Promise<{ success: boolean, assetId: Id<"assets"> }> => {
+        const userId = await getAuthUserId(ctx);
+        if (!userId) {
+            throw new Error("Unauthorized");
+        }
+
+        // Create blob from bytes
+        const blob = new Blob([args.bytes], { type: args.mimeType });
+
+        // Upload to Tigris
+        const key = await tigris.store(blob, {
+            type: args.mimeType,
+            prefix: args.category,
+        });
+
+        // Get signed URL
+        const url = await tigris.getUrl(key);
+
+        // Create asset record
+        return await ctx.runAction(api.upload.createAssetFromUpload, {
+            key,
+            name: args.filename,
+            type: args.mimeType,
+            size: args.bytes.byteLength,
+            projectId: args.projectId,
+            category: args.category,
+            description: args.description,
+        });
     },
 });

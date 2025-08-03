@@ -7,7 +7,7 @@ import { Id } from "./_generated/dataModel";
 export const create = mutation({
     args: {
         projectId: v.id("projects"),
-        type: v.union(v.literal("starting"), v.literal("draft"), v.literal("videoAsset"), v.literal("imageAsset"), v.literal("generatingAsset")),
+        type: v.union(v.literal("starting"), v.literal("draft"), v.literal("videoAsset"), v.literal("imageAsset"), v.literal("audioAsset"), v.literal("generatingAsset"), v.literal("stickyNote")),
         position: v.object({
             x: v.number(),
             y: v.number(),

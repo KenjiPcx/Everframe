@@ -9,7 +9,7 @@ import { Attachment, UIMessage } from "ai";
 import { vAttachment } from "./validators";
 import { Doc, Id } from "./_generated/dataModel";
 import dedent from "dedent";
-import { createDraftScene, generateImageWithRunway, generateCharacterControlVideo, generateVideoWithHailuo, generateVoiceNarration, generateImageWithFlux, searchVoiceModels, applyCompositionFilter, placeAssetOnTimeline, modifyTimelineAsset, extractInterestingSegments, splitVideoAsset, removeBackground, ToolCtx, reorderTimelineAssets, linkNodes, unlinkNodes, unlinkAllFromNode } from "./agentTools";
+import { createDraftScene, generateImageWithRunway, generateCharacterControlVideo, generateVideoWithHailuo, generateVoiceNarration, generateImageWithFlux, searchVoiceModels, applyCompositionFilter, placeAssetOnTimeline, modifyTimelineAsset, extractInterestingSegments, splitVideoAsset, removeBackground, ToolCtx, reorderTimelineAssets, linkNodes, unlinkNodes, unlinkAllFromNode, highlightNodes, updateNodePositions, createStickyNote, viewGoals, createQuest, viewQuests, updateQuestProgress, generateDailyReport, generateVideoComposition } from "./agentTools";
 
 // Create a new thread
 export const createThread = mutation({
@@ -107,111 +107,162 @@ type ChatRequest = {
     attachments: Array<Attachment>
 }
 
-// Helper function to derive timeline path from nodes and edges (for display purposes)
-function deriveTimelinePath(nodes: Doc<"nodes">[], edges: Doc<"edges">[]): Doc<"nodes">[] {
-    // Find the starting node
-    const startingNode = nodes.find(node => node.type === "starting");
-    if (!startingNode) return [];
-
-    // Build adjacency map from edges
-    const adjacencyMap = new Map<string, string[]>();
-    edges.forEach(edge => {
-        if (!adjacencyMap.has(edge.sourceNodeId)) {
-            adjacencyMap.set(edge.sourceNodeId, []);
-        }
-        adjacencyMap.get(edge.sourceNodeId)!.push(edge.targetNodeId);
-    });
-
-    // Follow the path from starting node
-    const path: Doc<"nodes">[] = [startingNode];
-    const visited = new Set<string>([startingNode._id]);
-    let currentNodeId = startingNode._id;
-
-    while (true) {
-        const nextNodeIds = adjacencyMap.get(currentNodeId) || [];
-        const unvisitedNext = nextNodeIds.find(id => !visited.has(id));
-
-        if (!unvisitedNext) break;
-
-        const nextNode = nodes.find(node => node._id === unvisitedNext);
-        if (!nextNode) break;
-
-        path.push(nextNode);
-        visited.add(nextNode._id);
-        currentNodeId = nextNode._id;
-    }
-
-    return path;
-}
+// Removed timeline path derivation - no longer needed
 
 // Helper function to gather all editor context for the AI
 async function gatherEditorContext(ctx: ActionCtx, projectId: string) {
     const projectIdTyped = projectId as Id<"projects">;
 
-    // Gather all editor data - removed broken getTimelinePath query
-    const [nodes, edges, assets, project] = await Promise.all([
+    // Gather all editor data
+    const [nodes, edges, assets] = await Promise.all([
         ctx.runQuery(api.nodes.listByProject, { projectId: projectIdTyped }),
         ctx.runQuery(api.edges.listByProject, { projectId: projectIdTyped }),
-        ctx.runQuery(api.assets.listByProject, { projectId: projectIdTyped }),
-        ctx.runQuery(api.projects.get, { id: projectIdTyped })
+        ctx.runQuery(api.assets.listByProject, { projectId: projectIdTyped })
     ]);
 
-    // Derive timeline path locally from nodes and edges (for display only)
-    const timelinePath = deriveTimelinePath(nodes, edges);
+    // Create a map of assets by ID for quick lookup
+    const assetsMap = new Map<string, Doc<"assets">>();
+    assets.forEach(asset => {
+        assetsMap.set(asset._id, asset);
+    });
 
-    // Get timeline data from project (this now includes both graph-derived and AI-placed assets)
-    const timelineData = project?.timelineData;
-
-    // Format nodes
-    const nodesText = nodes.map((node: Doc<"nodes">) => {
-        const position = `(${node.position.x}, ${node.position.y})`;
+    // Format nodes with their associated content in XML-like structure
+    const nodesWithContent = nodes.map((node: Doc<"nodes">) => {
+        const position = `x="${node.position.x}" y="${node.position.y}"`;
         const title = node.data?.title || node.data?.name || `${node.type} node`;
-        const description = node.data?.description ? ` | Description: "${node.data.description}"` : '';
-        const assetId = node.data?.assetId ? ` | Asset: ${node.data.assetId}` : '';
-        const url = node.data?.assetUrl ? ` | URL: ${node.data.assetUrl}` : '';
-        return `  - ID: ${node._id} | Type: ${node.type} | Position: ${position} | Title: "${title}"${description}${assetId}${url}`;
-    }).join('\n');
+        
+        let nodeContent = `<node id="${node._id}" type="${node.type}" ${position} title="${title}">`;
+        
+        // Add node description if available
+        if (node.data?.description) {
+            nodeContent += `\n  <description>${node.data.description}</description>`;
+        }
+
+        // If node has an associated asset, include all asset details
+        if (node.data?.assetId && assetsMap.has(node.data.assetId)) {
+            const asset = assetsMap.get(node.data.assetId)!;
+            
+            nodeContent += `\n  <asset id="${asset._id}" name="${asset.name}" type="${asset.type}">`;
+            
+            // Asset metadata
+            if (asset.metadata) {
+                nodeContent += `\n    <metadata>`;
+                if (asset.metadata.duration) nodeContent += `\n      <duration>${asset.metadata.duration.toFixed(1)}s</duration>`;
+                if (asset.metadata.width && asset.metadata.height) {
+                    nodeContent += `\n      <dimensions>${asset.metadata.width}x${asset.metadata.height}</dimensions>`;
+                }
+                if (asset.metadata.size) {
+                    nodeContent += `\n      <size>${(asset.metadata.size / (1024 * 1024)).toFixed(1)}MB</size>`;
+                }
+                if (asset.metadata.trimStart !== undefined && asset.metadata.trimEnd !== undefined) {
+                    nodeContent += `\n      <trim start="${asset.metadata.trimStart}" end="${asset.metadata.trimEnd}" />`;
+                }
+                nodeContent += `\n    </metadata>`;
+            }
+
+            // Asset description
+            if (asset.description) {
+                nodeContent += `\n    <assetDescription>${asset.description}</assetDescription>`;
+            }
+
+            // Video transcriptions
+            if (asset.videoTranscriptions && asset.videoTranscriptions.length > 0) {
+                nodeContent += `\n    <videoTranscriptions count="${asset.videoTranscriptions.length}">`;
+                asset.videoTranscriptions.forEach((trans: any, idx: number) => {
+                    nodeContent += `\n      <segment index="${idx}" start="${trans.startTime}" end="${trans.endTime}">${trans.content}</segment>`;
+                });
+                nodeContent += `\n    </videoTranscriptions>`;
+            }
+
+            // Audio transcriptions
+            if (asset.audioTranscriptions && asset.audioTranscriptions.length > 0) {
+                nodeContent += `\n    <audioTranscriptions count="${asset.audioTranscriptions.length}">`;
+                asset.audioTranscriptions.forEach((trans: any, idx: number) => {
+                    nodeContent += `\n      <segment index="${idx}" start="${trans.startTime}" end="${trans.endTime}">${trans.content}</segment>`;
+                });
+                nodeContent += `\n    </audioTranscriptions>`;
+            }
+
+            // URL
+            if (asset.url) {
+                nodeContent += `\n    <url>${asset.url}</url>`;
+            }
+
+            nodeContent += `\n  </asset>`;
+        }
+
+        // For draft nodes, include the JSON prompt data if available
+        if (node.type === 'draft' && node.data?.jsonPrompt) {
+            nodeContent += `\n  <sceneDetails>`;
+            const prompt = node.data.jsonPrompt;
+            if (prompt.shot) {
+                nodeContent += `\n    <shot>`;
+                nodeContent += `\n      <composition>${prompt.shot.composition}</composition>`;
+                nodeContent += `\n      <lens>${prompt.shot.lens}</lens>`;
+                nodeContent += `\n      <frameRate>${prompt.shot.frame_rate}</frameRate>`;
+                nodeContent += `\n      <cameraMovement>${prompt.shot.camera_movement}</cameraMovement>`;
+                nodeContent += `\n    </shot>`;
+            }
+            if (prompt.subject) {
+                nodeContent += `\n    <subject>`;
+                nodeContent += `\n      <description>${prompt.subject.description}</description>`;
+                if (prompt.subject.props) nodeContent += `\n      <props>${prompt.subject.props}</props>`;
+                nodeContent += `\n    </subject>`;
+            }
+            if (prompt.scene) {
+                nodeContent += `\n    <scene>`;
+                nodeContent += `\n      <location>${prompt.scene.location}</location>`;
+                nodeContent += `\n      <timeOfDay>${prompt.scene.time_of_day}</timeOfDay>`;
+                nodeContent += `\n      <environment>${prompt.scene.environment}</environment>`;
+                nodeContent += `\n    </scene>`;
+            }
+            nodeContent += `\n  </sceneDetails>`;
+        }
+
+        nodeContent += `\n</node>`;
+        return nodeContent;
+    }).join('\n\n');
 
     // Format edges
-    const edgesText = edges.map(edge =>
-        `  - ${edge.sourceNodeId} → ${edge.targetNodeId}`
+    const edgesXml = edges.map(edge =>
+        `<edge from="${edge.sourceNodeId}" to="${edge.targetNodeId}" />`
     ).join('\n');
 
-    // Format timeline path (main story flow) - now using derived path
-    const timelinePathText = timelinePath.map((node, index) => {
-        const title = node.data?.title || node.data?.name || `${node.type} node`;
-        return `  ${index + 1}. ${title} (${node.type})`;
-    }).join('\n');
-
-    // Format assets
-    const assetsText = assets.map(asset => {
-        const duration = asset.metadata?.duration ? ` | Duration: ${Math.round(asset.metadata.duration)}s` : '';
-        const dimensions = asset.metadata?.width && asset.metadata.height ?
-            ` | Size: ${asset.metadata.width}x${asset.metadata.height}` : '';
-        const description = asset.description ? ` | Description: "${asset.description}"` : '';
-        const trimInfo = asset.metadata?.trimStart !== undefined ?
-            ` | Trimmed: ${asset.metadata.trimStart}s-${asset.metadata.trimEnd}s` : '';
-        const url = asset.url ? ` | URL: ${asset.url}` : '';
-        return `  - ID: ${asset._id} | Type: ${asset.type} | Name: "${asset.name}"${duration}${dimensions}${description}${trimInfo}${url}`;
-    }).join('\n');
+    // Find orphaned assets (not associated with any node)
+    const nodeAssetIds = new Set(nodes.filter(n => n.data?.assetId).map(n => n.data.assetId));
+    const orphanedAssets = assets.filter(asset => !nodeAssetIds.has(asset._id));
+    
+    let orphanedAssetsXml = '';
+    if (orphanedAssets.length > 0) {
+        orphanedAssetsXml = orphanedAssets.map(asset => {
+            let assetXml = `<orphanedAsset id="${asset._id}" name="${asset.name}" type="${asset.type}">`;
+            if (asset.description) {
+                assetXml += `\n  <description>${asset.description}</description>`;
+            }
+            if (asset.metadata?.duration) {
+                assetXml += `\n  <duration>${asset.metadata.duration.toFixed(1)}s</duration>`;
+            }
+            assetXml += `\n</orphanedAsset>`;
+            return assetXml;
+        }).join('\n');
+    }
 
     return `
 === EDITOR CONTEXT ===
 
-CANVAS NODES (${nodes.length} total):
-${nodesText || '  (No nodes)'}
+<projectGraph>
+  <nodes count="${nodes.length}">
+${nodesWithContent}
+  </nodes>
 
-NODE CONNECTIONS (${edges.length} total):
-${edgesText || '  (No connections)'}
+  <edges count="${edges.length}">
+${edgesXml || '    <!-- No connections -->'}
+  </edges>
 
-MAIN TIMELINE PATH (Story Flow):
-${timelinePathText || '  (No connected path)'}
-
-PROJECT ASSETS (${assets.length} total):
-${assetsText || '  (No assets)'}
-
-CURRENT TIMELINE STATE (Source of Truth):
-${timelineData ? JSON.stringify(timelineData, null, 2) : '  (No timeline data - empty project)'}
+${orphanedAssets.length > 0 ? `  <orphanedAssets count="${orphanedAssets.length}">
+${orphanedAssetsXml}
+  </orphanedAssets>` : ''}
+</projectGraph>
 `;
 }
 
@@ -233,20 +284,24 @@ export const chat = httpAction(async (ctx, request) => {
 
     const systemPrompt = dedent`
         # Role
-        You are a Video Cursor AI assistant that helps users create and edit videos.
+        You are an assistant that helps users analyze their daily videos and help them achieve their goals through a productivity tracking system.
         
         # Instructions
-        Use the tools to fulfill the user's request.
-
-        # Tools
-        You are given access to tools that help you edit and stitch video.
-        - editVideo: Edit the video.
-        - stitchVideo: Stitch the video.
-
-        # Timeline
-        - The assets are arranged in a timeline just like a normal video editor, you have array of timelines which could be audio or video or text.
-        - Each timeline has a list of assets, each asset has a start and end time relative to the overall timeline and also a start and end time relative to the assets themselves.
-        - The timeline with the highest index has the highest z index
+        You have a canvas of users videos and other assets, you have skills to help users form patterns between their behaviors and their goals.
+        You can make videos, edit videos, stitch videos, and more, these can be done for example to create a day in the life, a roast, a productivity review, a narration, anything creative you like.
+        You can help the user manage the canvas with tools to rearrange the nodes, highlight nodes, create sticky notes, and more.
+        
+        ## Productivity Tracking
+        - Use viewGoals and viewQuests to understand user's current objectives
+        - When users upload daily footage, analyze it for quest-related activities
+        - Use updateQuestProgress to track progress based on video evidence
+        - Create new quests that are SMART (Specific, Measurable, Achievable, Relevant, Time-bound)
+        - Help users identify patterns between their daily activities and goal achievement
+        - Use generateDailyReport to create comprehensive daily productivity reports
+        - Daily reports analyze video footage, quest progress, and provide actionable insights
+        
+        When creating videos, you should first plan the scene, confirm with the user, draft the scripts, generate the voices and then find timestamps of different videos to stitch them together.
+        You also have a productivity mode where you help users keep track of their daily habits and progress
         
         # Context
         You are given the following context:
@@ -261,6 +316,8 @@ export const chat = httpAction(async (ctx, request) => {
         Using these context, you should comply with the user's request.
     `
 
+    console.log("Kenji", systemPrompt);
+
     const toolProps: ToolCtx = {
         ctx,
         threadId,
@@ -274,23 +331,32 @@ export const chat = httpAction(async (ctx, request) => {
         messages: messages,
         maxSteps: 20,
         tools: {
-            createDraftScene: createDraftScene(toolProps),
+            // createDraftScene: createDraftScene(toolProps),
             generateImageWithRunway: generateImageWithRunway(toolProps),
             generateCharacterControlVideo: generateCharacterControlVideo(toolProps),
             generateVideoWithHailuo: generateVideoWithHailuo(toolProps),
             generateVoiceNarration: generateVoiceNarration(toolProps),
             generateImageWithFlux: generateImageWithFlux(toolProps),
             searchVoiceModels: searchVoiceModels(toolProps),
-            applyCompositionFilter: applyCompositionFilter(toolProps),
-            placeAssetOnTimeline: placeAssetOnTimeline(toolProps),
-            modifyTimelineAsset: modifyTimelineAsset(toolProps),
-            extractInterestingSegments: extractInterestingSegments(toolProps),
-            splitVideoAsset: splitVideoAsset(toolProps),
-            removeBackground: removeBackground(toolProps),
-            reorderTimelineAssets: reorderTimelineAssets(toolProps),
-            linkNodes: linkNodes(toolProps),
-            unlinkNodes: unlinkNodes(toolProps),
-            unlinkAllFromNode: unlinkAllFromNode(toolProps),
+            // applyCompositionFilter: applyCompositionFilter(toolProps),
+            // placeAssetOnTimeline: placeAssetOnTimeline(toolProps),
+            // modifyTimelineAsset: modifyTimelineAsset(toolProps),
+            // extractInterestingSegments: extractInterestingSegments(toolProps),
+            // splitVideoAsset: splitVideoAsset(toolProps),
+            // removeBackground: removeBackground(toolProps),
+            // reorderTimelineAssets: reorderTimelineAssets(toolProps),
+            // linkNodes: linkNodes(toolProps),
+            // unlinkNodes: unlinkNodes(toolProps),
+            // unlinkAllFromNode: unlinkAllFromNode(toolProps),
+            highlightNodes: highlightNodes(toolProps),
+            updateNodePositions: updateNodePositions(toolProps),
+            createStickyNote: createStickyNote(toolProps),
+            viewGoals: viewGoals(toolProps),
+            createQuest: createQuest(toolProps),
+            viewQuests: viewQuests(toolProps),
+            updateQuestProgress: updateQuestProgress(toolProps),
+            generateDailyReport: generateDailyReport(toolProps),
+            generateVideoComposition: generateVideoComposition(toolProps),
         },
         toolCallStreaming: true,
         toolChoice: "auto",

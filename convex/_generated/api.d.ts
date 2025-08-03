@@ -14,16 +14,20 @@ import type * as aiGeneration from "../aiGeneration.js";
 import type * as assets from "../assets.js";
 import type * as auth from "../auth.js";
 import type * as chat from "../chat.js";
+import type * as directUpload from "../directUpload.js";
 import type * as edges from "../edges.js";
 import type * as embeddings from "../embeddings.js";
 import type * as http from "../http.js";
 import type * as nodes from "../nodes.js";
 import type * as projects from "../projects.js";
+import type * as quests from "../quests.js";
 import type * as staticAssets from "../staticAssets.js";
 import type * as threadMetadata from "../threadMetadata.js";
 import type * as threadTitles from "../threadTitles.js";
+import type * as tigris from "../tigris.js";
 import type * as timelineEditing from "../timelineEditing.js";
 import type * as upload from "../upload.js";
+import type * as userGoals from "../userGoals.js";
 import type * as validators from "../validators.js";
 
 import type {
@@ -47,16 +51,20 @@ declare const fullApi: ApiFromModules<{
   assets: typeof assets;
   auth: typeof auth;
   chat: typeof chat;
+  directUpload: typeof directUpload;
   edges: typeof edges;
   embeddings: typeof embeddings;
   http: typeof http;
   nodes: typeof nodes;
   projects: typeof projects;
+  quests: typeof quests;
   staticAssets: typeof staticAssets;
   threadMetadata: typeof threadMetadata;
   threadTitles: typeof threadTitles;
+  tigris: typeof tigris;
   timelineEditing: typeof timelineEditing;
   upload: typeof upload;
+  userGoals: typeof userGoals;
   validators: typeof validators;
 }>;
 declare const fullApiWithMounts: typeof fullApi;
@@ -1978,130 +1986,6 @@ export declare const components: {
           null
         >;
       };
-    };
-  };
-  r2: {
-    lib: {
-      deleteMetadata: FunctionReference<
-        "mutation",
-        "internal",
-        { bucket: string; key: string },
-        null
-      >;
-      deleteObject: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          endpoint: string;
-          key: string;
-          secretAccessKey: string;
-        },
-        null
-      >;
-      deleteR2Object: FunctionReference<
-        "action",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          endpoint: string;
-          key: string;
-          secretAccessKey: string;
-        },
-        null
-      >;
-      getMetadata: FunctionReference<
-        "query",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          endpoint: string;
-          key: string;
-          secretAccessKey: string;
-        },
-        {
-          bucket: string;
-          bucketLink: string;
-          contentType?: string;
-          key: string;
-          lastModified: string;
-          link: string;
-          sha256?: string;
-          size?: number;
-          url: string;
-        } | null
-      >;
-      listMetadata: FunctionReference<
-        "query",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          cursor?: string;
-          endpoint: string;
-          limit?: number;
-          secretAccessKey: string;
-        },
-        {
-          continueCursor: string;
-          isDone: boolean;
-          page: Array<{
-            bucket: string;
-            bucketLink: string;
-            contentType?: string;
-            key: string;
-            lastModified: string;
-            link: string;
-            sha256?: string;
-            size?: number;
-            url: string;
-          }>;
-          pageStatus?: null | "SplitRecommended" | "SplitRequired";
-          splitCursor?: null | string;
-        }
-      >;
-      store: FunctionReference<
-        "action",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          endpoint: string;
-          secretAccessKey: string;
-          url: string;
-        },
-        any
-      >;
-      syncMetadata: FunctionReference<
-        "action",
-        "internal",
-        {
-          accessKeyId: string;
-          bucket: string;
-          endpoint: string;
-          key: string;
-          onComplete?: string;
-          secretAccessKey: string;
-        },
-        null
-      >;
-      upsertMetadata: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          bucket: string;
-          contentType?: string;
-          key: string;
-          lastModified: string;
-          link: string;
-          sha256?: string;
-          size?: number;
-        },
-        { isNew: boolean }
-      >;
     };
   };
 };

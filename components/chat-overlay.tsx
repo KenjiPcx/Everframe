@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useConvexAuth } from 'convex/react';
 import { useAuthToken } from "@convex-dev/auth/react";
@@ -29,11 +29,13 @@ export function ChatOverlay() {
     const [isCreatingProject, setIsCreatingProject] = useState(false);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
     const [highlightedNodes, setHighlightedNodes] = useState<Set<string>>(new Set());
-    const [showAssistantMessage, setShowAssistantMessage] = useState(false);
 
     const [showOnboarding, setShowOnboarding] = useState(false);
     const [isOnboardingMode, setIsOnboardingMode] = useState(false);
     const [showProjectModal, setShowProjectModal] = useState(false);
+
+    // Ref for messages container to handle auto-scroll
+    const messagesEndRef = useRef<HTMLDivElement>(null);
 
     // Convex mutations and queries  
     const createProject = useMutation(api.projects.create);
@@ -113,6 +115,57 @@ export function ChatOverlay() {
         headers: {
             Authorization: `Bearer ${token}`,
         },
+        onToolCall: ({ toolCall }) => {
+            console.log('onToolCall:', toolCall.toolName, toolCall.args);
+            
+            // Handle highlightNodes tool call
+            if (toolCall.toolName === 'highlightNodes') {
+                const args = toolCall.args as any;
+                console.log('highlightNodes args:', args);
+                
+                // Note: The tool returns "highlightedNodes" but the parameter is "nodeIds"
+                const nodeIds = args?.highlightedNodes || args?.nodeIds;
+                if (nodeIds && Array.isArray(nodeIds)) {
+                    const duration = (args.duration || 5) * 1000; // Convert to milliseconds
+                    const color = args.color || 'yellow';
+                    
+                    console.log(`Highlighting ${nodeIds.length} nodes for ${duration}ms with color ${color}`);
+                    
+                    // Set highlighted nodes
+                    setHighlightedNodes(new Set(nodeIds));
+                    
+                    // Clear highlights after duration
+                    setTimeout(() => {
+                        console.log('Clearing highlights');
+                        setHighlightedNodes(new Set());
+                    }, duration);
+                }
+            }
+            
+            // Handle updateNodePositions tool call
+            if (toolCall.toolName === 'updateNodePositions') {
+                const args = toolCall.args as any;
+                console.log('updateNodePositions args:', args);
+                
+                // The tool updates positions on the backend
+                // We might want to trigger a refresh or show feedback
+                if (args?.nodePositions && Array.isArray(args.nodePositions)) {
+                    console.log(`Updated positions for ${args.nodePositions.length} nodes`);
+                    // Frontend will automatically update through Convex reactivity
+                }
+            }
+            
+            // Handle createStickyNote tool call
+            if (toolCall.toolName === 'createStickyNote') {
+                const args = toolCall.args as any;
+                console.log('createStickyNote args:', args);
+                
+                // The tool creates a sticky note on the backend
+                if (args?.noteId) {
+                    console.log(`Created sticky note: ${args.noteId}`);
+                }
+            }
+        },
     });
 
     const handleCreateNewProject = async (projectData: { name: string; description: string; status: string }) => {
@@ -153,31 +206,15 @@ export function ChatOverlay() {
     const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
 
     // Handle node selection from graph
-    const handleNodeSelect = useCallback((nodeId: string, nodeData: any) => {
+    const handleNodeSelect = useCallback((nodeId: string) => {
         setSelectedNode(nodeId);
         setHighlightedNodes(new Set([nodeId]));
     }, []);
 
+    // Auto-scroll to bottom when new messages arrive
     useEffect(() => {
-        let hideTimer: NodeJS.Timeout;
-
-        if (lastMessage?.role === 'assistant') {
-            setShowAssistantMessage(true);
-            if (status === 'ready') {
-                hideTimer = setTimeout(() => {
-                    setShowAssistantMessage(false);
-                }, 5000);
-            }
-        } else {
-            setShowAssistantMessage(false);
-        }
-
-        return () => {
-            if (hideTimer) {
-                clearTimeout(hideTimer);
-            }
-        };
-    }, [lastMessage, status]);
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [messages]);
 
     if (isLoading) {
         return (
@@ -251,144 +288,132 @@ export function ChatOverlay() {
     }
 
     return (
-        <div className="h-dvh w-full relative">
-            {/* Project and Thread Selectors */}
-            <div className="absolute top-4 left-4 z-20 flex flex-col gap-2">
-                {/* Project Row */}
-                <div className="flex items-center gap-2">
-                    {/* Project Selector */}
-                    <Select
-                        value={currentProjectId}
-                        onValueChange={(value) => setCurrentProjectId(value as Id<"projects">)}
-                    >
-                        <SelectTrigger className="w-[200px] bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10">
-                            <SelectValue placeholder="Select a project..." />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {allProjects?.map((project) => (
-                                <SelectItem key={project._id} value={project._id}>
-                                    <div className="flex flex-col">
-                                        <span>{project.name}</span>
-                                        <span className="text-xs text-muted-foreground">
-                                            {new Date(project._creationTime).toLocaleDateString('en-US', {
-                                                month: 'short',
-                                                day: 'numeric',
-                                                hour: '2-digit',
-                                                minute: '2-digit'
-                                            })}
-                                        </span>
-                                    </div>
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
+        <div className="h-dvh w-full flex">
+            {/* Center - Editor */}
+            <div className="flex-1 relative">
+                {/* Project Selector - stays in top left */}
+                <div className="absolute top-4 left-4 z-20">
+                    <div className="flex items-center gap-2">
+                        {/* Project Selector */}
+                        <Select
+                            value={currentProjectId}
+                            onValueChange={(value) => setCurrentProjectId(value as Id<"projects">)}
+                        >
+                            <SelectTrigger className="w-[200px] bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10">
+                                <SelectValue placeholder="Select a project..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {allProjects?.map((project) => (
+                                    <SelectItem key={project._id} value={project._id}>
+                                        <div className="flex flex-col">
+                                            <span>{project.name}</span>
+                                            <span className="text-xs text-muted-foreground">
+                                                {new Date(project._creationTime).toLocaleDateString('en-US', {
+                                                    month: 'short',
+                                                    day: 'numeric',
+                                                    hour: '2-digit',
+                                                    minute: '2-digit'
+                                                })}
+                                            </span>
+                                        </div>
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
 
-                    {/* New Project Button */}
-                    <Button
-                        size="icon"
-                        variant="outline"
-                        onClick={() => setShowProjectModal(true)}
-                        disabled={isCreatingProject}
-                        className="bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10"
-                        title="New Project"
-                    >
-                        <Plus className="h-4 w-4" />
-                    </Button>
+                        {/* New Project Button */}
+                        <Button
+                            size="icon"
+                            variant="outline"
+                            onClick={() => setShowProjectModal(true)}
+                            disabled={isCreatingProject}
+                            className="bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10"
+                            title="New Project"
+                        >
+                            <Plus className="h-4 w-4" />
+                        </Button>
+                    </div>
                 </div>
 
-                {/* Thread Row */}
-                <div className="flex items-center gap-2">
-                    {/* Thread Selector */}
-                    <Select
-                        value={currentThreadId}
-                        onValueChange={(value) => {
-                            setCurrentThreadId(value);
-                        }}
-                    >
-                        <SelectTrigger className="w-[200px] bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10">
-                            <SelectValue placeholder="Select a thread..." />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {projectThreads?.map((threadMeta) => (
-                                <SelectItem key={threadMeta._id} value={threadMeta.threadId}>
-                                    <div className="flex flex-col">
-                                        <span>
-                                            {threadMeta.title || `Thread ${threadMeta.threadId.slice(-4)}`}
-                                        </span>
-                                        <span className="text-xs text-muted-foreground">
-                                            {new Date(threadMeta._creationTime).toLocaleDateString('en-US', {
-                                                month: 'short',
-                                                day: 'numeric',
-                                                hour: '2-digit',
-                                                minute: '2-digit'
-                                            })}
-                                        </span>
-                                    </div>
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-
-                    {/* New Thread Button */}
-                    <Button
-                        size="icon"
-                        variant="outline"
-                        onClick={handleCreateNewThread}
-                        disabled={isCreatingThread || !currentProjectId}
-                        className="bg-background/80 dark:bg-zinc-900/80 backdrop-blur-lg border-white/10"
-                        title="New Thread"
-                    >
-                        <Plus className="h-3 w-3" />
-                        <span className="text-xs ml-1">T</span>
-                    </Button>
-                </div>
+                {/* Editor Graph */}
+                <EditorGraph
+                    threadId={currentThreadId}
+                    projectId={currentProjectId}
+                    onNodeSelect={handleNodeSelect}
+                    highlightedNodes={highlightedNodes}
+                    selectedNode={selectedNode}
+                />
             </div>
 
-
-            {/* Floating Assistant Message */}
-            <AnimatePresence>
-                {((status === 'submitted' && messages.length > 0 && messages[messages.length - 1].role === 'user') ||
-                    (showAssistantMessage && lastMessage?.role === 'assistant')) && (
-                        <motion.div
-                            key={lastMessage?.id || 'thinking'}
-                            initial={{ opacity: 0, y: -20 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -20, transition: { duration: 0.3 } }}
-                            transition={{ duration: 0.5, ease: 'easeOut' }}
-                            className="absolute left-0 right-0 p-4 flex justify-center z-10"
+            {/* Right side - Chat Panel */}
+            <div className="w-[300px] border-l border-zinc-800 bg-zinc-900/50 backdrop-blur-sm flex flex-col">
+                {/* Chat Header with Thread Selector */}
+                <div className="p-4 border-b border-zinc-800">
+                    <div className="flex items-center gap-2">
+                        {/* Thread Selector */}
+                        <Select
+                            value={currentThreadId}
+                            onValueChange={(value) => {
+                                setCurrentThreadId(value);
+                            }}
                         >
-                            <div className="max-w-2xl w-full bg-zinc-900/80 backdrop-blur-lg border border-zinc-700 rounded-lg shadow-lg max-h-80 overflow-y-auto">
-                                {status === 'submitted' && messages.length > 0 && messages[messages.length - 1].role === 'user' ? (
-                                    <ThinkingMessage />
-                                ) : lastMessage && (
-                                    <Message
-                                        message={lastMessage}
-                                        isLoading={status === 'streaming'}
-                                        isLatestMessage={true}
-                                    />
-                                )}
-                            </div>
-                        </motion.div>
+                            <SelectTrigger className="flex-1 bg-zinc-800/50 border-zinc-700">
+                                <SelectValue placeholder="Select a thread..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {projectThreads?.map((threadMeta) => (
+                                    <SelectItem key={threadMeta._id} value={threadMeta.threadId}>
+                                        <div className="flex flex-col">
+                                            <span>
+                                                {threadMeta.title || `Thread ${threadMeta.threadId.slice(-4)}`}
+                                            </span>
+                                            <span className="text-xs text-muted-foreground">
+                                                {new Date(threadMeta._creationTime).toLocaleDateString('en-US', {
+                                                    month: 'short',
+                                                    day: 'numeric',
+                                                    hour: '2-digit',
+                                                    minute: '2-digit'
+                                                })}
+                                            </span>
+                                        </div>
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+
+                        {/* New Thread Button */}
+                        <Button
+                            size="icon"
+                            variant="outline"
+                            onClick={handleCreateNewThread}
+                            disabled={isCreatingThread || !currentProjectId}
+                            className="bg-zinc-800/50 border-zinc-700"
+                            title="New Thread"
+                        >
+                            <Plus className="h-4 w-4" />
+                        </Button>
+                    </div>
+                </div>
+
+                {/* Messages Area */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                    {messages.map((message) => (
+                        <div key={message.id}>
+                            <Message
+                                message={message}
+                                isLoading={false}
+                                isLatestMessage={message.id === lastMessage?.id}
+                            />
+                        </div>
+                    ))}
+                    {status === 'submitted' && messages.length > 0 && messages[messages.length - 1].role === 'user' && (
+                        <ThinkingMessage />
                     )}
-            </AnimatePresence>
+                    <div ref={messagesEndRef} />
+                </div>
 
-            {/* Editor Graph Background */}
-            <EditorGraph
-                threadId={currentThreadId}
-                projectId={currentProjectId}
-                onNodeSelect={handleNodeSelect}
-                highlightedNodes={highlightedNodes}
-                selectedNode={selectedNode}
-            />
-
-            {/* Floating Chat Input */}
-            <motion.div
-                initial={{ opacity: 0, y: 50 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5, ease: 'easeOut' }}
-                className="absolute bottom-0 left-0 right-0 p-4"
-            >
-                <div className="mx-auto max-w-2xl w-full">
+                {/* Chat Input */}
+                <div className="p-4 border-t border-zinc-800">
                     <MultimodalInput
                         chatId={currentThreadId!}
                         projectId={currentProjectId!}
@@ -405,7 +430,7 @@ export function ChatOverlay() {
                         selectedVisibilityType="private"
                     />
                 </div>
-            </motion.div>
+            </div>
 
             {/* Project Creation Modal */}
             <ProjectCreationModal

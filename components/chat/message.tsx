@@ -2,10 +2,12 @@
 
 import { memo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Sparkles, Code } from 'lucide-react';
+import { Sparkles, Code, FileText } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { Markdown } from './markdown';
+import { DailyReportModal } from './daily-report-modal';
+import { VideoCompositionPreview } from './video-composition-preview';
 import type { UIMessage } from 'ai';
 
 interface MessageProps {
@@ -37,6 +39,15 @@ const ToolResultPreview = ({ toolName, result, args }: {
     result: any;
     args?: any;
 }) => {
+    // Special handling for generateDailyReport and generateVideoComposition
+    if (toolName === 'generateDailyReport' && result?.success && result?.report) {
+        return null; // We'll handle this with a button after all parts
+    }
+    
+    if (toolName === 'generateVideoComposition' && result?.success && result?.composition) {
+        return <VideoCompositionPreview composition={result.composition} />;
+    }
+    
     const formatResult = () => {
         if (typeof result === 'string') {
             return result.length > 200 ? `${result.substring(0, 200)}...` : result;
@@ -91,6 +102,34 @@ const ReasoningPreview = ({ reasoning, isLoading }: {
 };
 
 const PureMessage = ({ message, isLoading, isLatestMessage }: MessageProps) => {
+    const [showReportModal, setShowReportModal] = useState(false);
+    const [reportData, setReportData] = useState<any>(null);
+    
+    // Check if this message contains a daily report
+    const checkForSpecialTools = () => {
+        let foundReport = false;
+        let foundReportData = null;
+        
+        message.parts?.forEach(part => {
+            if (part.type === 'tool-invocation' && 
+                part.toolInvocation?.toolName === 'generateDailyReport' &&
+                part.toolInvocation?.state === 'result' &&
+                (part.toolInvocation as any)?.result?.success &&
+                (part.toolInvocation as any)?.result?.report) {
+                foundReport = true;
+                foundReportData = (part.toolInvocation as any).result.report;
+            }
+        });
+        
+        if (foundReport && foundReportData && !reportData) {
+            setReportData(foundReportData);
+        }
+        
+        return { isDailyReport: foundReport };
+    };
+    
+    const { isDailyReport } = checkForSpecialTools();
+    
     return (
         <AnimatePresence>
             <motion.div
@@ -166,6 +205,23 @@ const PureMessage = ({ message, isLoading, isLatestMessage }: MessageProps) => {
 
                             return null;
                         })}
+                        
+                        {/* Daily Report Button */}
+                        {isDailyReport && reportData && (
+                            <motion.div
+                                initial={{ opacity: 0, y: 10 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                className="mt-4"
+                            >
+                                <Button
+                                    onClick={() => setShowReportModal(true)}
+                                    className="bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white"
+                                >
+                                    <FileText className="h-4 w-4 mr-2" />
+                                    View Daily Report
+                                </Button>
+                            </motion.div>
+                        )}
 
                         {/* Fallback to basic content if no parts */}
                         {!message.parts && message.content && (
@@ -182,6 +238,15 @@ const PureMessage = ({ message, isLoading, isLatestMessage }: MessageProps) => {
                     </div>
                 </div>
             </motion.div>
+            
+            {/* Daily Report Modal */}
+            {reportData && (
+                <DailyReportModal
+                    isOpen={showReportModal}
+                    onClose={() => setShowReportModal(false)}
+                    report={reportData}
+                />
+            )}
         </AnimatePresence>
     );
 };
@@ -210,4 +275,4 @@ export const ThinkingMessage = () => {
             </div>
         </motion.div>
     );
-}; 
+};
