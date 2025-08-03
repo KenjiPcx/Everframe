@@ -18,7 +18,7 @@ auth.addHttpRoutes(http);
 const cors = corsRouter(http, {
     allowCredentials: true,
     allowedHeaders: ["Authorization", "Content-Type"],
-    allowedOrigins: ["http://localhost:3001"],
+    allowedOrigins: ["http://localhost:3001", "https://everframe.vercel.app/"],
 });
 
 // Chat endpoint for streaming responses
